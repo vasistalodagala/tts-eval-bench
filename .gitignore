@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# App runtime data
+ratings*.csv
+*.lock
+
+# Unrelated files
+ignore/
+
+# OS
+.DS_Store
+Thumbs.db
