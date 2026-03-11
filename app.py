@@ -1,4 +1,6 @@
+import argparse
 import glob
+import hashlib
 import random
 import re
 import atexit
@@ -23,6 +25,17 @@ GRID_SIZE = 2
 RATING_STEP = 0.1
 RATINGS_LOCK = RATINGS_CSV + ".lock"
 
+_parser = argparse.ArgumentParser(description="TTS Audio Rating System")
+_parser.add_argument("--clear-ratings", action="store_true", default=False,
+                     help="Delete ratings.csv before launching")
+_app_args, _ = _parser.parse_known_args()
+
+if _app_args.clear_ratings:
+    for _f in [RATINGS_CSV, RATINGS_LOCK]:
+        if os.path.exists(_f):
+            os.remove(_f)
+    print("Cleared ratings data.", flush=True)
+
 # === THEME & STYLING ===
 CUSTOM_THEME = gr.themes.Default(
     primary_hue="gray",
@@ -33,6 +46,11 @@ CUSTOM_THEME = gr.themes.Default(
     body_background_fill_dark="#0b0f19",
     body_text_color="#374151",
     body_text_color_dark="#d1d5db",
+    slider_color="#2563EB",
+    button_primary_background_fill="#228B22",
+    button_primary_background_fill_hover="#1e7b1e",
+    button_primary_text_color="#ffffff",
+    button_primary_border_color="#228B22",
 )
 
 CUSTOM_CSS = """
@@ -46,6 +64,7 @@ body {
     --lb-border: rgba(15, 23, 42, 0.12);
     --lb-border-soft: rgba(15, 23, 42, 0.08);
     --lb-accent: #228B22;
+    --lb-accent-secondary: #FF8C00;
     --lb-row-hover: rgba(15, 23, 42, 0.03);
     background: var(--lb-bg) !important;
 }
@@ -59,6 +78,7 @@ body {
         --lb-border: rgba(226, 232, 240, 0.14);
         --lb-border-soft: rgba(226, 232, 240, 0.10);
         --lb-accent: #228B22;
+        --lb-accent-secondary: #FF8C00;
         --lb-row-hover: rgba(226, 232, 240, 0.05);
         background: var(--lb-bg) !important;
     }
@@ -74,6 +94,7 @@ body.dark,
     --lb-border: rgba(226, 232, 240, 0.14);
     --lb-border-soft: rgba(226, 232, 240, 0.10);
     --lb-accent: #228B22;
+    --lb-accent-secondary: #FF8C00;
     --lb-row-hover: rgba(226, 232, 240, 0.05);
     background: var(--lb-bg) !important;
 }
@@ -115,17 +136,26 @@ h1, h2, h3, label {
     padding: 0.7rem !important;
 }
 
-.submit-btn button {
+.submit-btn button,
+.submit-btn > button,
+button.submit-btn,
+.gradio-container .submit-btn button,
+.gradio-container button.submit-btn {
     min-height: 44px !important;
     font-size: 0.95rem !important;
     font-weight: 700 !important;
-    background: var(--lb-accent) !important;
+    background: #228B22 !important;
+    background-color: #228B22 !important;
     color: #ffffff !important;
-    border: 1px solid var(--lb-accent) !important;
+    border: 1px solid #228B22 !important;
     border-radius: 10px !important;
 }
 
-.submit-btn button:hover {
+.submit-btn button:hover,
+.submit-btn > button:hover,
+button.submit-btn:hover,
+.gradio-container .submit-btn button:hover,
+.gradio-container button.submit-btn:hover {
     filter: brightness(0.94) !important;
 }
 
@@ -160,6 +190,67 @@ h1, h2, h3, label {
 
 .gr-button {
     border-radius: 10px !important;
+}
+
+.app-title h1 {
+    color: var(--lb-accent) !important;
+}
+
+.sentence-dropdown label {
+    color: var(--lb-accent) !important;
+    font-weight: 700 !important;
+}
+
+.sentence-dropdown select,
+.sentence-dropdown input {
+    border: 2px solid var(--lb-accent) !important;
+    border-radius: 10px !important;
+}
+
+.sentence-text {
+    border-left: 4px solid var(--lb-accent) !important;
+    padding: 0.75rem 1rem !important;
+    background: var(--lb-card) !important;
+    border-radius: 0 10px 10px 0 !important;
+    margin-bottom: 0.5rem !important;
+}
+
+.sentence-text p {
+    direction: rtl !important;
+    text-align: right !important;
+    font-size: 1.1rem !important;
+    color: var(--lb-text) !important;
+    line-height: 1.8 !important;
+}
+
+/* Keep audio waveform orange */
+.sample-card [data-testid="waveform-x"] *,
+.sample-card .waveform-container *,
+.sample-card audio + div {
+    --color-accent: var(--lb-accent-secondary) !important;
+    --primary-500: var(--lb-accent-secondary) !important;
+}
+
+.sample-card .controls .play-pause-button,
+.sample-card [data-testid="waveform"] canvas {
+    accent-color: var(--lb-accent-secondary) !important;
+}
+
+.sample-card .audio-container,
+.sample-card [class*="audio"] {
+    --color-accent: var(--lb-accent-secondary) !important;
+    --primary-color: var(--lb-accent-secondary) !important;
+}
+
+/* Blue slider fallback */
+.sample-card input[type="range"] {
+    accent-color: #2563EB !important;
+}
+.sample-card input[type="range"]::-webkit-slider-thumb {
+    background: #2563EB !important;
+}
+.sample-card input[type="range"]::-moz-range-thumb {
+    background: #2563EB !important;
 }
 """
 
@@ -219,6 +310,25 @@ else:
     print(f"Found {len(_system_dirs)} systems, {len(_all_sentence_nums)} sentences, "
           f"{len(AUDIO_FILES)} total audio samples", flush=True)
 
+# Max systems in any sentence (determines number of UI slots)
+_max_systems = max((len(g) for g in sentence_groups.values()), default=0)
+
+# === LOAD SENTENCE TEXTS ===
+sentence_texts = {}
+_sentences_file = os.path.join(AUDIO_FOLDER, "sentences.txt")
+if os.path.exists(_sentences_file):
+    with open(_sentences_file, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split("\t", 1)
+            if len(parts) == 2:
+                sentence_texts[int(parts[0])] = parts[1]
+    print(f"Loaded {len(sentence_texts)} sentence texts", flush=True)
+else:
+    print(f"Warning: {_sentences_file} not found, sentence texts will not be displayed", flush=True)
+
 # === CACHE ALLOWED USERS AT STARTUP ===
 _allowed_users = {ADMIN_ID}
 if os.path.exists(USERS_CSV):
@@ -262,38 +372,6 @@ def make_boxplot_image(df, title_prefix=""):
 
 def is_valid_user(user_id):
     return user_id in _allowed_users
-
-
-def record_rating(sample_name, naturalness, pronunciation, user_id):
-    if naturalness is None or pronunciation is None:
-        return "⚠️ Please provide both ratings."
-    if not user_id:
-        return "⚠️ Please enter your user ID."
-    if not is_valid_user(user_id):
-        return "⚠️ Invalid user ID. Please contact admin."
-
-    entry = {
-        "timestamp": datetime.now().isoformat(),
-        "sample": sample_name,
-        "system": mapping.get(sample_name, "unknown"),
-        "naturalness": float(naturalness),
-        "pronunciation": float(pronunciation),
-        "user": user_id
-    }
-
-    try:
-        with FileLock(RATINGS_LOCK, timeout=10):
-            if os.path.exists(RATINGS_CSV):
-                df = pd.read_csv(RATINGS_CSV)
-                df = df[~((df['user'] == user_id) & (df['sample'] == sample_name))]
-            else:
-                df = pd.DataFrame()
-            df = pd.concat([df, pd.DataFrame([entry])], ignore_index=True)
-            df.to_csv(RATINGS_CSV, index=False)
-    except Exception as e:
-        return f"❌ Error saving rating: {e}"
-
-    return "✅ Ratings submitted successfully!"
 
 
 # === STATS COMPUTATION ===
@@ -351,7 +429,8 @@ def get_stats():
         df[col + "_norm"] = df.groupby("user")[col].transform(_zscore_normalize)
 
     # Add "Sample (System)" column
-    df["Sample (System)"] = df["sample"] + " (" + df["system"] + ")"
+    _audio_basename = {name: os.path.basename(path) for name, path in AUDIO_FILES.items()}
+    df["Sample (System)"] = df["sample"].map(_audio_basename).fillna(df["sample"]) + " (" + df["system"] + ")"
 
     # Sample-level stats
     nat_raw = summarize(df, "Sample (System)", "naturalness")
@@ -395,41 +474,221 @@ def get_user_distribution(user_id):
     return make_boxplot_image(user_df, title_prefix=f"{user_id}: ")
 
 
-def check_admin(user_id): return gr.update(visible=(user_id == ADMIN_ID))
-def validate_user(user_id): return gr.update(visible=is_valid_user(user_id) and user_id != ADMIN_ID)
+# === PER-USER SHUFFLING HELPERS ===
+def _deterministic_hash(s):
+    """Stable hash that doesn't change across Python restarts."""
+    return int(hashlib.sha256(s.encode()).hexdigest(), 16)
+
+
+def _parse_sentence_num(selected):
+    """Extract sentence number from dropdown value like 'Sentence 3' or 'Sentence 3 ✓'."""
+    if not selected:
+        return None
+    m = re.match(r'Sentence (\d+)', selected)
+    return int(m.group(1)) if m else None
+
+
+def _build_sentence_updates(s_num, uid, current_order):
+    """Build UI updates for displaying a sentence with per-user shuffled system order."""
+    if s_num is None or s_num not in sentence_groups:
+        updates = [gr.update(value="")]
+        for _ in range(_max_systems):
+            updates += [gr.update(visible=False), gr.update(value=""),
+                        gr.update(value=None), gr.update(value=1), gr.update(value=1)]
+        updates.append(current_order)
+        return updates
+
+    dummy_names = list(sentence_groups[s_num])
+    random.Random(_deterministic_hash(uid) + s_num).shuffle(dummy_names)
+    current_order[s_num] = dummy_names
+
+    text = sentence_texts.get(s_num, "")
+    updates = [gr.update(value=text if text else f"*Sentence {s_num}*")]
+
+    for i in range(_max_systems):
+        if i < len(dummy_names):
+            name = dummy_names[i]
+            updates += [
+                gr.update(visible=True),
+                gr.update(value=f"#### {name}"),
+                gr.update(value=AUDIO_FILES[name]),
+                gr.update(value=1),
+                gr.update(value=1),
+            ]
+        else:
+            updates += [
+                gr.update(visible=False),
+                gr.update(value=""),
+                gr.update(value=None),
+                gr.update(value=1),
+                gr.update(value=1),
+            ]
+
+    updates.append(current_order)
+    return updates
+
+
+def on_sentence_change(selected, uid, current_order):
+    s_num = _parse_sentence_num(selected)
+    return _build_sentence_updates(s_num, uid, current_order)
+
+
+def on_login(user_id, current_order):
+    """Handle login: show rating section or admin section, and populate first sentence."""
+    is_valid = is_valid_user(user_id) and user_id != ADMIN_ID
+    is_admin = (user_id == ADMIN_ID)
+
+    if is_valid:
+        choices = [f"Sentence {s}" for s in sorted(sentence_groups.keys())]
+        first_choice = choices[0] if choices else None
+        s_num = _parse_sentence_num(first_choice)
+        sentence_updates = _build_sentence_updates(s_num, user_id, current_order)
+        return [gr.update(visible=True),
+                gr.update(choices=choices, value=first_choice),
+                gr.update(visible=False)] + sentence_updates
+    elif is_admin:
+        empty = _build_sentence_updates(None, user_id, current_order)
+        return [gr.update(visible=False), gr.update(), gr.update(visible=True)] + empty
+    else:
+        empty = _build_sentence_updates(None, user_id, current_order)
+        return [gr.update(visible=False), gr.update(), gr.update(visible=False)] + empty
+
+
+def submit_all(uid, current_dd, current_order, *slider_values):
+    """Submit ratings for all systems in the current sentence."""
+    if not uid or not is_valid_user(uid):
+        return "⚠️ Invalid user ID.", gr.update()
+
+    s_num = _parse_sentence_num(current_dd)
+    if s_num is None:
+        return "⚠️ No sentence selected.", gr.update()
+
+    names = current_order.get(s_num, [])
+    if not names:
+        return "⚠️ No systems for this sentence.", gr.update()
+
+    entries = []
+    for j, sname in enumerate(names):
+        nat_val = slider_values[j * 2]
+        pron_val = slider_values[j * 2 + 1]
+        if nat_val is None or pron_val is None:
+            return f"⚠️ {sname}: Please provide both ratings.", gr.update()
+        entries.append({
+            "timestamp": datetime.now().isoformat(),
+            "sample": sname,
+            "system": mapping.get(sname, "unknown"),
+            "audio_file": os.path.basename(AUDIO_FILES.get(sname, "")),
+            "naturalness": float(nat_val),
+            "pronunciation": float(pron_val),
+            "user": uid,
+        })
+
+    sample_names = [e['sample'] for e in entries]
+    try:
+        with FileLock(RATINGS_LOCK, timeout=10):
+            if os.path.exists(RATINGS_CSV):
+                df = pd.read_csv(RATINGS_CSV)
+                mask = (df['user'] == uid) & (df['sample'].isin(sample_names))
+                df = df[~mask]
+            else:
+                df = pd.DataFrame()
+            df = pd.concat([df, pd.DataFrame(entries)], ignore_index=True)
+            df.to_csv(RATINGS_CSV, index=False)
+            user_rated = set(df[df['user'] == uid]['sample'].values)
+    except Exception as e:
+        return f"❌ Error saving ratings: {e}", gr.update()
+
+    choices = []
+    for s in sorted(sentence_groups.keys()):
+        done = all(n in user_rated for n in sentence_groups[s])
+        choices.append(f"Sentence {s} ✓" if done else f"Sentence {s}")
+
+    current_value = None
+    if current_dd:
+        m_val = re.match(r'Sentence (\d+)', current_dd)
+        if m_val:
+            sn = m_val.group(1)
+            current_value = next(
+                (c for c in choices if f"Sentence {sn}" in c),
+                choices[0] if choices else None
+            )
+
+    status = "\n".join(f"{e['sample']}: ✅ Saved" for e in entries)
+    return status, gr.update(choices=choices, value=current_value)
 
 
 # === GRADIO UI ===
-with gr.Blocks(theme=CUSTOM_THEME, css=CUSTOM_CSS, title="TTS Audio Rating System") as demo:
-    gr.Markdown("# 🎧 Audio Rating System")
+_sorted_sentence_nums = sorted(sentence_groups.keys())
+
+with gr.Blocks(title="TTS Audio Rating System") as demo:
+    gr.Markdown("# 🎧 Audio Rating System", elem_classes=["app-title"])
 
     with gr.Row(elem_classes=["login-card"]):
-        user_id = gr.Textbox(label="Enter your User ID", placeholder="e.g. john")
+        user_id = gr.Textbox(label="Enter your User ID", placeholder="e.g. john (press Enter)")
 
     # --- USER RATING SECTION ---
     with gr.Column(visible=False) as rating_section:
-        gr.Markdown("### Please rate the following audio samples")
-        for s_num in sorted(sentence_groups.keys()):
-            dummy_names = sentence_groups[s_num]
-            if not dummy_names:
-                continue
-            gr.Markdown(f"---")
-            gr.Markdown(f"#### Sentence {s_num}")
-            for i in range(0, len(dummy_names), GRID_SIZE):
-                with gr.Row():
-                    for name in dummy_names[i:i+GRID_SIZE]:
-                        with gr.Column(scale=1, elem_classes=["sample-card"]):
-                            gr.Markdown(f"#### {name}")
-                            audio = gr.Audio(AUDIO_FILES[name], type="filepath", label=None)
-                            naturalness = gr.Slider(1, 5, step=RATING_STEP, label="Naturalness")
-                            pronunciation = gr.Slider(1, 5, step=RATING_STEP, label="Pronunciation")
-                            btn = gr.Button("Submit Ratings", size="sm", elem_classes=["submit-btn"])
-                            output = gr.Textbox(label="Status", visible=True, elem_classes=["status-box"])
-                            btn.click(
-                                fn=record_rating,
-                                inputs=[gr.State(name), naturalness, pronunciation, user_id],
-                                outputs=output
-                            )
+        gr.Markdown("### Rate audio samples sentence by sentence")
+        sentence_dropdown = gr.Dropdown(
+            label="Select Sentence",
+            choices=[f"Sentence {s}" for s in _sorted_sentence_nums],
+            value=f"Sentence {_sorted_sentence_nums[0]}" if _sorted_sentence_nums else None,
+            elem_classes=["sentence-dropdown"],
+        )
+
+        current_order = gr.State({})
+        sentence_text_md = gr.Markdown("", elem_classes=["sentence-text"])
+
+        # Dynamic audio slots — populated on sentence/user change
+        _slot_cols = []
+        _slot_labels = []
+        _slot_audios = []
+        _slot_nat_sliders = []
+        _slot_pron_sliders = []
+
+        for _i in range(0, _max_systems, GRID_SIZE):
+            with gr.Row():
+                for _j in range(_i, min(_i + GRID_SIZE, _max_systems)):
+                    _col = gr.Column(scale=1, visible=False, elem_classes=["sample-card"])
+                    with _col:
+                        _lbl = gr.Markdown("")
+                        _aud = gr.Audio(type="filepath", label=None)
+                        _ns = gr.Slider(1, 5, step=RATING_STEP, label="Naturalness")
+                        _ps = gr.Slider(1, 5, step=RATING_STEP, label="Pronunciation")
+                    _slot_cols.append(_col)
+                    _slot_labels.append(_lbl)
+                    _slot_audios.append(_aud)
+                    _slot_nat_sliders.append(_ns)
+                    _slot_pron_sliders.append(_ps)
+
+        submit_btn = gr.Button("Submit Ratings", size="sm", variant="primary", elem_classes=["submit-btn"])
+        status_box = gr.Textbox(label="Status", visible=True, elem_classes=["status-box"])
+
+    # Sentence-change handler — shuffles system order per user per sentence
+    _all_slot_outputs = []
+    for _i in range(_max_systems):
+        _all_slot_outputs.extend([
+            _slot_cols[_i], _slot_labels[_i], _slot_audios[_i],
+            _slot_nat_sliders[_i], _slot_pron_sliders[_i],
+        ])
+    _sentence_view_outputs = [sentence_text_md] + _all_slot_outputs + [current_order]
+
+    sentence_dropdown.change(
+        fn=on_sentence_change,
+        inputs=[sentence_dropdown, user_id, current_order],
+        outputs=_sentence_view_outputs,
+    )
+
+    # Submit handler
+    _all_sliders = []
+    for _i in range(_max_systems):
+        _all_sliders.extend([_slot_nat_sliders[_i], _slot_pron_sliders[_i]])
+
+    submit_btn.click(
+        fn=submit_all,
+        inputs=[user_id, sentence_dropdown, current_order] + _all_sliders,
+        outputs=[status_box, sentence_dropdown],
+    )
 
     # --- ADMIN SECTION ---
     with gr.Column(visible=False, elem_classes=["admin-card"]) as admin_section:
@@ -471,12 +730,10 @@ with gr.Blocks(theme=CUSTOM_THEME, css=CUSTOM_CSS, title="TTS Audio Rating Syste
         )
         btn_user.click(fn=get_user_distribution, inputs=[user_select], outputs=user_plot)
 
-    # Section visibility
-    user_id.change(fn=validate_user, inputs=[user_id], outputs=rating_section)
-    user_id.change(fn=check_admin, inputs=[user_id], outputs=admin_section)
+    # Section visibility + initial sentence population — single round-trip on Enter
+    _login_outputs = [rating_section, sentence_dropdown, admin_section] + _sentence_view_outputs
+    user_id.submit(fn=on_login, inputs=[user_id, current_order], outputs=_login_outputs)
 
-# === AUTH & LAUNCH ===
-_auth_list = [(u, u) for u in _allowed_users]
-
+# === LAUNCH ===
 print("Launching the Audio Rating System ...", flush=True)
-demo.launch(share=True, auth=_auth_list)
+demo.launch(share=True, theme=CUSTOM_THEME, css=CUSTOM_CSS)

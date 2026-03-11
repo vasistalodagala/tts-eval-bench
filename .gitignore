@@ -10,6 +10,9 @@ ratings*.csv
 # Unrelated files
 ignore/
 
+# Gradio runtime
+.gradio/
+
 # OS
 .DS_Store
 Thumbs.db
